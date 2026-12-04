@@ -1,124 +1,119 @@
-# tarea-argocd · Red Hat Developer Hub con Argo CD (GitOps)
+# tarea-argocd · rama `argo-rollouts` · Despliegue progresivo Canary con Argo Rollouts
 
-Despliegue automatizado de **Red Hat Developer Hub** (portal de desarrolladores basado en Backstage) en Kubernetes,
-usando **Argo CD** y este repositorio como fuente de verdad.
-Argo CD vigila la carpeta `manifests/` y aplica cada commit en el clúster con sincronización automática.
+Liberación gradual de **Red Hat Developer Hub** en Kubernetes con **Argo Rollouts** (estrategia Canary),
+gestionada por **Argo CD** con este repositorio como fuente de verdad.
+Cada versión nueva recibe primero el 20 % del tráfico y avanza en incrementos de 20 % con pausas para validarla;
+si algo falla, se aborta y el tráfico vuelve entero a la versión estable.
+
+> La rama `main` contiene la tarea anterior (Deployment + HPA con Argo CD). Esta rama la adapta a Argo Rollouts.
 
 ## Estructura
 
 ```
-manifests/            ← carpeta que sincroniza Argo CD
-  configmap.yml       app-config de Developer Hub y catálogo de ejemplo
-  deployment.yml      2 réplicas, labels/selectors, requests/limits, puerto 7007
-  service.yml         NodePort 30700 → targetPort 7007
-  hpa.yml             autoscaling/v2: 2 a 5 réplicas al 50 % de CPU
-  postgres.yml        PostgreSQL compartido (PVC, Deployment, Service ClusterIP)
+manifests/            ← carpeta que sincroniza Argo CD (rama argo-rollouts)
+  rollout.yml         Rollout Canary (reemplaza al Deployment): 5 réplicas, pasos de 20 %, pausas
+  service.yml         NodePort 30700 → targetPort 7007 (reparte el tráfico entre Pods estables y canary)
+  configmap.yml       app-config de Developer Hub; el título muestra la versión (APP_VERSION)
+  postgres.yml        PostgreSQL compartido por todas las versiones
   postgres-sealedsecret.yml   credenciales de PostgreSQL cifradas con Sealed Secrets
 argocd/
-  application.yml     Application de Argo CD con Automated Sync (prune + selfHeal)
-  sealed-secrets.yml  Application que instala el controlador de Sealed Secrets en kube-system
+  application.yml     Application de Developer Hub (Automated Sync con prune y selfHeal)
+  argo-rollouts.yml   Application que instala el controlador de Argo Rollouts y su dashboard
+  sealed-secrets.yml  Application del controlador de Sealed Secrets
 scripts/
-  generar-carga.sh    genera tráfico dentro del clúster para probar el HPA
-pruebas/k6/
-  usuarios-developer-hub.js   prueba de carga k6: hasta 200 usuarios virtuales por el NodePort
+  trafico.sh          mide qué porcentaje de peticiones atiende cada versión
 ```
 
 ## Entorno
 
 | Elemento | Valor |
 |---|---|
-| Clúster | Talos Linux v1.14.5 sobre QEMU (1 control plane + 1 worker, arm64) |
+| Clúster | Talos Linux v1.14.7 sobre QEMU (1 control plane + 1 worker de 4 CPU y 6 GiB, arm64) |
 | Kubernetes | v1.37.1 |
-| Metrics Server | instalado en `kube-system` (requisito del HPA) |
-| GitOps | Argo CD en el namespace `argocd` |
-| Imagen | `quay.io/rhdh-community/rhdh:1.10.7` (build comunitario multi-arch de Red Hat Developer Hub) |
+| GitOps | Argo CD v3.6.4 (`argocd`) |
+| Despliegue progresivo | Argo Rollouts v1.10.2 (`argo-rollouts`), dashboard en `http://10.5.0.3:31000` |
+| Aplicación | Developer Hub en `http://10.5.0.3:30700` |
 
-## Recursos
+## Estrategia Canary
 
-**Deployment** `developer-hub`: 2 réplicas iniciales, selector `app: developer-hub`,
-`requests` 200m CPU / 320Mi y `limits` 500m CPU / 512Mi, `containerPort` 7007, probes de readiness y liveness
-y securityContext compatible con el perfil *restricted*.
+```yaml
+strategy:
+  canary:
+    maxSurge: 1          # primero se crea el Pod nuevo...
+    maxUnavailable: 0    # ...y solo cuando está listo se retira uno estable
+    steps:
+      - setWeight: 20
+      - pause: {}               # promoción manual
+      - setWeight: 40
+      - pause: {duration: 2m}   # ventana de validación
+      - setWeight: 60
+      - pause: {duration: 2m}
+      - setWeight: 80
+      - pause: {}               # última aprobación manual
+```
 
-**Service** `developer-hub`: tipo `NodePort`, `port` 80 → `targetPort` 7007, `nodePort` 30700,
-asociado a los Pods con el selector `app: developer-hub`.
+Con 5 réplicas cada 20 % equivale a 1 Pod. Sin service mesh, Argo Rollouts consigue el peso con el número de Pods
+de cada versión detrás del mismo Service.
 
-**HPA** `developer-hub`: `minReplicas` 2, `maxReplicas` 5 y objetivo de 50 % de CPU (100m por Pod sobre los 200m pedidos).
-
-**PostgreSQL** `postgres`: base común para todas las réplicas. Guarda el catálogo y las claves con que se firman
-las sesiones, así cualquier réplica valida el token emitido por otra y Developer Hub puede escalar sin estado.
-Las credenciales no están en el repositorio en texto plano: ver «Secretos con Sealed Secrets».
-
-**Application** `developer-hub`: apunta a `manifests/` en la rama `main`, crea el namespace `developer-hub`
-y tiene `automated` con `prune` y `selfHeal`. Ignora `/spec/replicas` del Deployment para que el HPA y Argo CD no se peleen.
+| Versión | Imagen | `APP_VERSION` | Resultado |
+|---|---|---|---|
+| v1 | `quay.io/rhdh-community/rhdh:1.10.6` | v1 | Versión inicial estable |
+| v2 | `quay.io/rhdh-community/rhdh:1.10.7` | v2 | Canary completo 20 → 100 % con promoción manual |
+| v3 | `quay.io/rhdh-community/rhdh:1.10.8` | v3 | Fallo simulado (usuario de BD inexistente) → abortada y revertida |
 
 ## Uso
 
 ```bash
 # 1. Registrar las aplicaciones en Argo CD (una sola vez)
 kubectl apply -f argocd/sealed-secrets.yml
+kubectl apply -f argocd/argo-rollouts.yml
 kubectl apply -f argocd/application.yml
 
-# 2. Ver el estado
-kubectl -n argocd get application developer-hub
-kubectl -n developer-hub get deploy,svc,hpa,pods
+# 2. Plugin de kubectl para Argo Rollouts
+brew install argoproj/tap/kubectl-argo-rollouts
+kubectl argo rollouts get rollout developer-hub -n developer-hub --watch
 
-# 3. Abrir Developer Hub
-open http://10.5.0.3:30700
+# 3. Liberar una versión nueva: cambiar imagen y APP_VERSION en manifests/rollout.yml, commit y push.
+#    Argo CD sincroniza y el Rollout se detiene en el 20 %.
 
-# 4. Probar el autoescalado
-bash scripts/generar-carga.sh 240 12
-kubectl -n developer-hub get hpa developer-hub -w
+# 4. Medir el reparto de tráfico en cada etapa
+bash scripts/trafico.sh 200
 ```
+
+### Promoción manual
+
+Desde el dashboard (`http://10.5.0.3:31000`, botón **Promote**) o desde la terminal:
+
+```bash
+kubectl argo rollouts promote developer-hub -n developer-hub          # avanza al siguiente paso
+kubectl argo rollouts promote developer-hub -n developer-hub --full   # salta todos los pasos
+```
+
+### Rollback
+
+1. **Abortar** (botón **Abort** o `kubectl argo rollouts abort developer-hub -n developer-hub`):
+   el canary baja a 0 Pods y todo el tráfico vuelve a la versión estable al instante.
+2. **Revertir en Git** (`git revert <commit>` y push): Argo CD vuelve a quedar Synced y el Rollout,
+   al ver que el spec coincide con la versión estable, queda Healthy sin crear Pods nuevos.
+
+`kubectl argo rollouts undo` no se usa aquí: cambia el spec en el clúster y el `selfHeal` de Argo CD
+lo devolvería a lo que dice Git. En GitOps el rollback definitivo es un commit.
 
 ## Secretos con Sealed Secrets
 
-Un `Secret` de Kubernetes solo codifica sus valores en base64, así que no puede subirse a un repositorio público.
-Las credenciales de PostgreSQL se guardan como `SealedSecret` (`manifests/postgres-sealedsecret.yml`): están
-cifradas con la clave pública del controlador de Sealed Secrets y solo el clúster puede descifrarlas.
-Argo CD aplica el `SealedSecret` y el controlador crea el `Secret` `credenciales-postgres`, que leen
-PostgreSQL y Developer Hub con `envFrom.secretRef`.
+Las credenciales de PostgreSQL se guardan cifradas (`manifests/postgres-sealedsecret.yml`).
+Si se recrea el clúster, la clave del controlador cambia y hay que volver a cifrarlas:
 
 ```bash
 brew install kubeseal
-# Volver a generar el SealedSecret (por ejemplo, para rotar la contraseña)
 kubectl -n developer-hub create secret generic credenciales-postgres \
   --from-literal=POSTGRES_USER=rhdh --from-literal=POSTGRES_PASSWORD="$PG_PASSWORD" \
   --dry-run=client -o yaml | kubeseal --format yaml > manifests/postgres-sealedsecret.yml
 ```
 
-Si se recrea el clúster, la clave privada del controlador cambia y hay que volver a cifrar las credenciales.
-
-## Prueba de carga con k6
-
-`pruebas/k6/usuarios-developer-hub.js` simula usuarios reales que entran a Developer Hub por el NodePort
-(como lo haría un navegador desde fuera del clúster): cada usuario virtual inicia sesión como invitado,
-abre el catálogo, consulta un componente y hace una búsqueda, con pausas de 1 a 3 s entre pasos.
-
-| Etapa | Duración | Usuarios virtuales |
-|---|---|---|
-| Calentamiento | 30 s | 0 → 10 |
-| Llegan más usuarios | 1 min | 10 → 100 |
-| Hora pico | 1 min | 100 → 200 |
-| Se mantiene el pico | 3 min | 200 |
-| Los usuarios se van | 1 min | 200 → 0 |
-
-Umbrales: menos de 5 % de peticiones fallidas, más de 95 % de checks correctos y p95 de la API por debajo de 3 s.
-
-```bash
-brew install k6
-K6_WEB_DASHBOARD=true k6 run pruebas/k6/usuarios-developer-hub.js   # dashboard en http://localhost:5665
-PICO=100 BASE_URL=http://10.5.0.3:30700 k6 run pruebas/k6/usuarios-developer-hub.js
-```
-
-Mientras corre, el HPA sube las réplicas y Argo CD muestra los Pods nuevos en el árbol de la aplicación.
-
-## Problemas resueltos durante el despliegue
+## Problemas resueltos
 
 | Síntoma | Causa | Solución |
 |---|---|---|
-| Página en blanco, `ERR_SSL_PROTOCOL_ERROR` en el navegador | La CSP de Backstage incluye `upgrade-insecure-requests` y el NodePort sirve HTTP | `backend.csp.upgrade-insecure-requests: false` |
-| `401 Unauthorized` intermitente con 2 réplicas | SQLite en memoria: cada réplica firmaba sesiones con su propia clave | PostgreSQL compartido |
-| Contraseña de PostgreSQL legible en el repositorio público | Un `Secret` solo codifica en base64 | `SealedSecret` cifrado y contraseña rotada |
-| Al escalar a 5, las réplicas nuevas no quedaban Ready | PostgreSQL OOMKilled con límite de 256Mi (~18 conexiones por réplica) | Límite 512Mi, `max_connections=150`, pool de 3 por plugin |
-
-Cualquier cambio en `manifests/` que se suba a `main` lo aplica Argo CD solo, sin `kubectl apply`.
+| Primer despliegue: los 5 Pods con readiness 503 (`MigrationLocked`) | Arrancaron a la vez contra una base vacía y la carrera duplicó una fila de `knex_migrations_lock` en la base de `auth` | Borrar la fila duplicada y recrear los Pods de uno en uno. En el canary no ocurre: los Pods nuevos llegan de uno en uno |
+| La pantalla de Developer Hub no indicaba qué versión respondía | Las versiones solo se distinguían por la imagen | Variable `APP_VERSION` en el Rollout, usada en `app.title` |
