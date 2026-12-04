@@ -1,6 +1,6 @@
 # Application de Argo CD. Se aplica una sola vez:
 #   kubectl apply -f argocd/application.yml
-# Desde ahí Argo CD sincroniza solo la carpeta manifests/ de este repositorio.
+# Desde ahí Argo CD sincroniza solo la carpeta manifests/ de la rama argo-rollouts.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -10,7 +10,7 @@ spec:
   project: default
   source:
     repoURL: https://github.com/AngelDavidStudios/tarea-argocd.git
-    targetRevision: main
+    targetRevision: argo-rollouts   # rama de la tarea de despliegue progresivo
     path: manifests
   destination:
     server: https://kubernetes.default.svc
@@ -21,11 +21,3 @@ spec:
       selfHeal: true   # revierte cambios hechos a mano en el clúster
     syncOptions:
       - CreateNamespace=true
-      - RespectIgnoreDifferences=true
-  # El HPA cambia spec.replicas: sin esto Argo CD lo vería como OutOfSync y lo devolvería a 2
-  ignoreDifferences:
-    - group: apps
-      kind: Deployment
-      name: developer-hub
-      jsonPointers:
-        - /spec/replicas
