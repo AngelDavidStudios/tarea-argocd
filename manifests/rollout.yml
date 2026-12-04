@@ -55,8 +55,8 @@ spec:
               drop: ["ALL"]
       containers:
         - name: developer-hub
-          # v2: build comunitario de Red Hat Developer Hub 1.10.7, multi-arch (amd64 + arm64)
-          image: quay.io/rhdh-community/rhdh:1.10.7
+          # v3: build comunitario de Red Hat Developer Hub 1.10.8, multi-arch (amd64 + arm64)
+          image: quay.io/rhdh-community/rhdh:1.10.8
           args: ["--config", "/cfg/app-config.yaml"]
           ports:
             - name: http
@@ -66,9 +66,12 @@ spec:
             - secretRef:
                 name: credenciales-postgres
           env:
+            # v3 cambia el usuario de la base de datos por uno que no existe en PostgreSQL (fallo simulado)
+            - name: POSTGRES_USER
+              value: rhdh_v3
             # Versión que muestra el título de la aplicación (configmap.yml)
             - name: APP_VERSION
-              value: v2
+              value: v3
             # Limita el heap de Node.js para que entren las réplicas del canary en el worker
             - name: NODE_OPTIONS
               value: "--no-node-snapshot --max-old-space-size=192"
