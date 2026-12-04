@@ -9,7 +9,8 @@ metadata:
 data:
   app-config.yaml: |
     app:
-      title: Developer Hub · Tarea Argo CD
+      # APP_VERSION viene del Rollout (v1, v2...): cada Pod muestra la versión que corre
+      title: Developer Hub · ${APP_VERSION}
       # URL con la que se abre desde la Mac: IP del worker + nodePort de service.yml
       baseUrl: http://10.5.0.3:30700
     organization:
@@ -62,7 +63,7 @@ data:
     metadata:
       name: tarea-argocd
       title: Tarea Argo CD (GitOps)
-      description: Despliegue de Red Hat Developer Hub en Kubernetes gestionado por Argo CD.
+      description: Despliegue de Red Hat Developer Hub en Kubernetes gestionado por Argo CD y liberado con Argo Rollouts (Canary).
     spec:
       owner: equipo-devops
     ---
@@ -71,7 +72,7 @@ data:
     metadata:
       name: developer-hub
       title: Red Hat Developer Hub
-      description: Portal interno de desarrolladores (Backstage) desplegado con Deployment, Service NodePort y HPA.
+      description: Portal interno de desarrolladores (Backstage) desplegado con un Rollout Canary y un Service NodePort.
       tags: [backstage, rhdh, kubernetes]
       links:
         - url: https://github.com/AngelDavidStudios/tarea-argocd
@@ -90,6 +91,20 @@ data:
       title: Argo CD
       description: Controlador GitOps que sincroniza el repositorio con el clúster.
       tags: [gitops, argocd]
+    spec:
+      type: service
+      lifecycle: production
+      owner: equipo-devops
+      system: tarea-argocd
+      dependsOn: [resource:cluster-talos]
+    ---
+    apiVersion: backstage.io/v1alpha1
+    kind: Component
+    metadata:
+      name: argo-rollouts
+      title: Argo Rollouts
+      description: Controlador de despliegue progresivo (Canary con pausas y promoción manual).
+      tags: [canary, argo-rollouts]
     spec:
       type: service
       lifecycle: production
