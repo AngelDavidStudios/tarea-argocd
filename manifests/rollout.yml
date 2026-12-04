@@ -1,22 +1,40 @@
-apiVersion: apps/v1
-kind: Deployment
+# Rollout de Argo Rollouts en lugar de un Deployment: mismo template de Pods,
+# pero cada versión nueva se libera de forma progresiva (Canary) en vez de reemplazarse de golpe.
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
 metadata:
   name: developer-hub
   labels:
     app: developer-hub
 spec:
-  # Réplicas iniciales. Luego las ajusta el HPA (hpa.yml) entre 2 y 5.
-  replicas: 2
+  # 5 réplicas fijas: cada 20 % del canary equivale a 1 Pod
+  replicas: 5
+  revisionHistoryLimit: 3
   selector:
     matchLabels:
       app: developer-hub
+  strategy:
+    canary:
+      # Sin service mesh el peso se reparte por número de Pods detrás del mismo Service.
+      # Se crea primero el Pod nuevo y solo cuando está listo se retira uno estable: nunca baja la capacidad.
+      maxSurge: 1
+      maxUnavailable: 0
+      steps:
+        - setWeight: 20
+        - pause: {}               # promoción manual: valida la versión nueva con el 20 % del tráfico
+        - setWeight: 40
+        - pause: {duration: 2m}   # 2 min para validar; se puede promover antes o abortar
+        - setWeight: 60
+        - pause: {duration: 2m}
+        - setWeight: 80
+        - pause: {}               # última aprobación manual antes de pasar al 100 %
   template:
     metadata:
       labels:
         app: developer-hub
       annotations:
         # Subir este número al cambiar configmap.yml para que los Pods se recreen con la nueva configuración
-        developer-hub/config-version: "5"
+        developer-hub/config-version: "6"
     spec:
       securityContext:
         runAsNonRoot: true
@@ -37,8 +55,8 @@ spec:
               drop: ["ALL"]
       containers:
         - name: developer-hub
-          # Build comunitario de Red Hat Developer Hub, multi-arch (amd64 + arm64)
-          image: quay.io/rhdh-community/rhdh:1.10.7
+          # v1: build comunitario de Red Hat Developer Hub 1.10.6, multi-arch (amd64 + arm64)
+          image: quay.io/rhdh-community/rhdh:1.10.6
           args: ["--config", "/cfg/app-config.yaml"]
           ports:
             - name: http
@@ -48,7 +66,10 @@ spec:
             - secretRef:
                 name: credenciales-postgres
           env:
-            # Limita el heap de Node.js para que entren 5 réplicas en el worker
+            # Versión que muestra el título de la aplicación (configmap.yml)
+            - name: APP_VERSION
+              value: v1
+            # Limita el heap de Node.js para que entren las réplicas del canary en el worker
             - name: NODE_OPTIONS
               value: "--no-node-snapshot --max-old-space-size=192"
           resources:
@@ -71,7 +92,7 @@ spec:
               port: http
             initialDelaySeconds: 60
             periodSeconds: 10
-            timeoutSeconds: 5     # con la CPU al límite el health check tarda más de 1 s
+            timeoutSeconds: 5
             failureThreshold: 6
           securityContext:
             allowPrivilegeEscalation: false
