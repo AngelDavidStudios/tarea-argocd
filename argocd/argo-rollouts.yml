@@ -1,0 +1,46 @@
+# Controlador de Argo Rollouts y su dashboard, instalados también por GitOps.
+# El controlador gestiona los recursos Rollout (despliegue progresivo Canary).
+# Se aplica una sola vez:  kubectl apply -f argocd/argo-rollouts.yml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argo-rollouts
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/argoproj/argo-helm.git
+    targetRevision: argo-rollouts-2.43.12   # chart 2.43.12 = Argo Rollouts v1.10.2 (multi-arch, incluye arm64)
+    path: charts/argo-rollouts
+    helm:
+      valuesObject:
+        controller:
+          replicas: 1
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+        # Interfaz web de Argo Rollouts: http://10.5.0.3:31000
+        dashboard:
+          enabled: true
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          service:
+            type: NodePort
+            nodePort: 31000
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argo-rollouts
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true   # los CRD de Rollout superan el límite de tamaño de kubectl apply
