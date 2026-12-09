@@ -1,33 +1,28 @@
-# tarea-argocd · rama `blue-green` · Despliegue progresivo Canary y Blue-Green con Argo Rollouts
+# tarea-argocd · rama `blue-green` · Despliegue Blue-Green con Argo Rollouts
 
-Liberación gradual de **Red Hat Developer Hub** en Kubernetes con **Argo Rollouts** (estrategia Canary),
+Liberación de **Red Hat Developer Hub** en Kubernetes con **Argo Rollouts** (estrategia Blue-Green),
 gestionada por **Argo CD** con este repositorio como fuente de verdad.
-Cada versión nueva recibe primero el 20 % del tráfico y avanza en incrementos de 20 % con pausas para validarla;
-si algo falla, se aborta y el tráfico vuelve entero a la versión estable.
+La versión nueva (verde) se levanta completa junto a la actual (azul), se prueba por un Service de preview
+y, al promoverla, todo el tráfico pasa a ella de golpe.
 
-> La rama `main` contiene la tarea anterior (Deployment + HPA con Argo CD) y `argo-rollouts` la entrega con Canary.
-> Esta rama añade la estrategia **Blue-Green** (carpeta `bluegreen/`) junto al Canary.
+> Ramas: `main` = tarea anterior (Deployment + HPA con Argo CD) · `argo-rollouts` = estrategia **Canary** ·
+> `blue-green` = estrategia **Blue-Green** (esta). Cada estrategia tiene su Application, su namespace y su PostgreSQL.
 
 ## Estructura
 
 ```
-manifests/            ← Canary: carpeta que sincroniza la Application developer-hub
-  rollout.yml         Rollout Canary (reemplaza al Deployment): 5 réplicas, pasos de 20 %, pausas
-  service.yml         NodePort 30700 → targetPort 7007 (reparte el tráfico entre Pods estables y canary)
-  configmap.yml       app-config de Developer Hub; el título muestra la versión (APP_VERSION)
-  postgres.yml        PostgreSQL compartido por todas las versiones
-  postgres-sealedsecret.yml   credenciales de PostgreSQL cifradas con Sealed Secrets
-bluegreen/            ← Blue-Green: carpeta que sincroniza la Application developer-hub-bluegreen
+bluegreen/            ← carpeta que sincroniza Argo CD (rama blue-green, namespace developer-hub-bg)
   rollout.yml         Rollout Blue-Green: 2 réplicas, promoción manual, el azul sigue 2 min tras promover
   service.yml         Services active (NodePort 30800) y preview (NodePort 30801)
-  configmap.yml       sobrescribe solo las URL del app-config del Canary
+  configmap.yml       app-config de Developer Hub; el título muestra la versión (APP_VERSION)
+  postgres.yml        PostgreSQL de Blue-Green (lo comparten azul y verde)
+  postgres-sealedsecret.yml   credenciales de PostgreSQL cifradas con Sealed Secrets
 argocd/
-  application.yml     Application del Canary (Automated Sync con prune y selfHeal)
-  application-bluegreen.yml   Application del Blue-Green (mismo namespace: comparte PostgreSQL)
+  application-bluegreen.yml   Application de Blue-Green (Automated Sync con prune y selfHeal)
   argo-rollouts.yml   Application que instala el controlador de Argo Rollouts y su dashboard
   sealed-secrets.yml  Application del controlador de Sealed Secrets
 scripts/
-  trafico.sh          mide qué porcentaje de peticiones atiende cada versión
+  trafico.sh          mide qué versión responde en el Service active o en el preview
 ```
 
 ## Entorno
@@ -38,34 +33,7 @@ scripts/
 | Kubernetes | v1.37.1 |
 | GitOps | Argo CD v3.6.4 (`argocd`) |
 | Despliegue progresivo | Argo Rollouts v1.10.2 (`argo-rollouts`), dashboard en `http://10.5.0.3:31000` |
-| Aplicación | Developer Hub: Canary en `http://10.5.0.3:30700`; Blue-Green en `:30800` (active) y `:30801` (preview) |
-
-## Estrategia Canary
-
-```yaml
-strategy:
-  canary:
-    maxSurge: 1          # primero se crea el Pod nuevo...
-    maxUnavailable: 0    # ...y solo cuando está listo se retira uno estable
-    steps:
-      - setWeight: 20
-      - pause: {}               # promoción manual
-      - setWeight: 40
-      - pause: {duration: 2m}   # ventana de validación
-      - setWeight: 60
-      - pause: {duration: 2m}
-      - setWeight: 80
-      - pause: {}               # última aprobación manual
-```
-
-Con 5 réplicas cada 20 % equivale a 1 Pod. Sin service mesh, Argo Rollouts consigue el peso con el número de Pods
-de cada versión detrás del mismo Service.
-
-| Versión | Imagen | `APP_VERSION` | Resultado |
-|---|---|---|---|
-| v1 | `quay.io/rhdh-community/rhdh:1.10.6` | v1 | Versión inicial estable |
-| v2 | `quay.io/rhdh-community/rhdh:1.10.7` | v2 | Canary completo 20 → 100 % con promoción manual |
-| v3 | `quay.io/rhdh-community/rhdh:1.10.8` | v3 | Fallo simulado (usuario de BD inexistente) → abortada y revertida |
+| Aplicación | Developer Hub: active `http://10.5.0.3:30800`, preview `http://10.5.0.3:30801` |
 
 ## Estrategia Blue-Green
 
@@ -78,28 +46,27 @@ strategy:
     scaleDownDelaySeconds: 120                # el azul sigue encendido 2 min tras promover
 ```
 
-La versión nueva (verde) se levanta **completa** junto a la actual (azul) y solo la ve el Service preview.
-Al promover, Argo Rollouts cambia la etiqueta `rollouts-pod-template-hash` del selector del Service active
-y **todo** el tráfico pasa al verde de golpe. Si el verde no llega a estar listo, no se puede promover:
-los usuarios siguen en el azul.
+1. El **azul** (versión actual) atiende por el Service active.
+2. Un commit cambia la imagen: Argo Rollouts crea el ReplicaSet **verde** con todas sus réplicas
+   y apunta a él el Service preview. Los usuarios siguen en el azul.
+3. Con `autoPromotionEnabled: false` el Rollout queda en pausa para probar el verde por el preview.
+4. **Promote**: Argo Rollouts cambia la etiqueta `rollouts-pod-template-hash` del selector del Service active
+   y todo el tráfico pasa al verde de golpe.
+5. El azul sigue encendido `scaleDownDelaySeconds` por si hay que volver atrás; después se apaga.
 
-| | Canary | Blue-Green |
+Si el verde nunca está listo (readiness), no se puede promover: el Service active nunca deja el azul.
+
+| | Canary (rama `argo-rollouts`) | Blue-Green (esta rama) |
 |---|---|---|
 | Tráfico | Progresivo (20 → 40 → 60 → 80 → 100 %) | Todo o nada, en un solo cambio |
-| Pods durante el cambio | 5 + 1 (`maxSurge`) | El doble: azul y verde completos |
+| Pods durante el cambio | réplicas + 1 (`maxSurge`) | El doble: azul y verde completos |
 | Services | 1 | 2 (active y preview) |
 | Validación | Con una parte de los usuarios reales | En preview, sin usuarios reales |
 
-El Blue-Green usa 2 réplicas (4 Pods durante el cambio) para caber en el worker junto al Canary.
-Comparte la base de datos y el `app-config` del Canary: un segundo `--config` cambia solo las URL al puerto 30800.
-
-```bash
-kubectl apply -f argocd/application-bluegreen.yml
-kubectl argo rollouts get rollout developer-hub-bg -n developer-hub --watch
-bash scripts/trafico.sh 50 http://10.5.0.3:30800   # active
-bash scripts/trafico.sh 50 http://10.5.0.3:30801   # preview
-kubectl argo rollouts promote developer-hub-bg -n developer-hub
-```
+| Versión | Imagen | `APP_VERSION` |
+|---|---|---|
+| v1 | `quay.io/rhdh-community/rhdh:1.10.6` | v1 |
+| v2 | `quay.io/rhdh-community/rhdh:1.10.7` | v2 |
 
 ## Uso
 
@@ -107,54 +74,37 @@ kubectl argo rollouts promote developer-hub-bg -n developer-hub
 # 1. Registrar las aplicaciones en Argo CD (una sola vez)
 kubectl apply -f argocd/sealed-secrets.yml
 kubectl apply -f argocd/argo-rollouts.yml
-kubectl apply -f argocd/application.yml
 kubectl apply -f argocd/application-bluegreen.yml
 
-# 2. Plugin de kubectl para Argo Rollouts
-brew install argoproj/tap/kubectl-argo-rollouts
-kubectl argo rollouts get rollout developer-hub -n developer-hub --watch
+# 2. Seguir el Rollout
+kubectl argo rollouts get rollout developer-hub-bg -n developer-hub-bg --watch
 
-# 3. Liberar una versión nueva: cambiar imagen y APP_VERSION en manifests/rollout.yml, commit y push.
-#    Argo CD sincroniza y el Rollout se detiene en el 20 %.
+# 3. Liberar una versión nueva: cambiar imagen y APP_VERSION en bluegreen/rollout.yml, commit y push.
+#    El verde arranca completo y el Rollout queda en pausa.
+bash scripts/trafico.sh 50 http://10.5.0.3:30800   # active: versión azul
+bash scripts/trafico.sh 50 http://10.5.0.3:30801   # preview: versión verde
 
-# 4. Medir el reparto de tráfico en cada etapa
-bash scripts/trafico.sh 200
-```
-
-### Promoción manual
-
-Desde el dashboard (`http://10.5.0.3:31000`, botón **Promote**) o desde la terminal:
-
-```bash
-kubectl argo rollouts promote developer-hub -n developer-hub          # avanza al siguiente paso
-kubectl argo rollouts promote developer-hub -n developer-hub --full   # salta todos los pasos
+# 4. Promover (o botón Promote del dashboard)
+kubectl argo rollouts promote developer-hub-bg -n developer-hub-bg
 ```
 
 ### Rollback
 
-1. **Abortar** (botón **Abort** o `kubectl argo rollouts abort developer-hub -n developer-hub`):
-   el canary baja a 0 Pods y todo el tráfico vuelve a la versión estable al instante.
-2. **Revertir en Git** (`git revert <commit>` y push): Argo CD vuelve a quedar Synced y el Rollout,
-   al ver que el spec coincide con la versión estable, queda Healthy sin crear Pods nuevos.
+- **Antes de promover**: `kubectl argo rollouts abort developer-hub-bg -n developer-hub-bg` descarta el verde;
+  el Service active nunca se movió.
+- **Después de promover**: `git revert` del commit de la versión y push. Mientras el azul siga encendido
+  (`scaleDownDelaySeconds`) no hay que esperar a que arranquen Pods.
 
-`kubectl argo rollouts undo` no se usa aquí: cambia el spec en el clúster y el `selfHeal` de Argo CD
-lo devolvería a lo que dice Git. En GitOps el rollback definitivo es un commit.
+`kubectl argo rollouts undo` no se usa: cambia el spec en el clúster y el `selfHeal` de Argo CD lo devolvería
+a lo que dice Git.
 
 ## Secretos con Sealed Secrets
 
-Las credenciales de PostgreSQL se guardan cifradas (`manifests/postgres-sealedsecret.yml`).
+Las credenciales de PostgreSQL se guardan cifradas (`bluegreen/postgres-sealedsecret.yml`).
 Si se recrea el clúster, la clave del controlador cambia y hay que volver a cifrarlas:
 
 ```bash
-brew install kubeseal
-kubectl -n developer-hub create secret generic credenciales-postgres \
+kubectl -n developer-hub-bg create secret generic credenciales-postgres \
   --from-literal=POSTGRES_USER=rhdh --from-literal=POSTGRES_PASSWORD="$PG_PASSWORD" \
-  --dry-run=client -o yaml | kubeseal --format yaml > manifests/postgres-sealedsecret.yml
+  --dry-run=client -o yaml | kubeseal --format yaml > bluegreen/postgres-sealedsecret.yml
 ```
-
-## Problemas resueltos
-
-| Síntoma | Causa | Solución |
-|---|---|---|
-| Primer despliegue: los 5 Pods con readiness 503 (`MigrationLocked`) | Arrancaron a la vez contra una base vacía y la carrera duplicó una fila de `knex_migrations_lock` en la base de `auth` | Borrar la fila duplicada y recrear los Pods de uno en uno. En el canary no ocurre: los Pods nuevos llegan de uno en uno |
-| La pantalla de Developer Hub no indicaba qué versión respondía | Las versiones solo se distinguían por la imagen | Variable `APP_VERSION` en el Rollout, usada en `app.title` |
