@@ -7,7 +7,7 @@ metadata:
   labels:
     app: developer-hub-bg
 spec:
-  # 2 réplicas: durante el cambio conviven azul y verde (4 Pods) junto al canary en el mismo worker
+  # 2 réplicas: durante el cambio conviven azul y verde completos (4 Pods)
   replicas: 2
   revisionHistoryLimit: 3
   selector:
@@ -49,20 +49,19 @@ spec:
         - name: developer-hub
           # v1: build comunitario de Red Hat Developer Hub 1.10.6, multi-arch (amd64 + arm64)
           image: quay.io/rhdh-community/rhdh:1.10.6
-          # app-config del canary (manifests/configmap.yml) + las URL propias de Blue-Green (configmap.yml)
-          args: ["--config", "/cfg/app-config.yaml", "--config", "/cfg-bg/app-config.bg.yaml"]
+          args: ["--config", "/cfg/app-config.yaml"]
           ports:
             - name: http
               containerPort: 7007
           envFrom:
-            # Mismas credenciales de PostgreSQL que el canary (Secret descifrado por Sealed Secrets)
+            # POSTGRES_USER y POSTGRES_PASSWORD para app-config (Secret descifrado por Sealed Secrets)
             - secretRef:
                 name: credenciales-postgres
           env:
             # Versión que muestra el título de la aplicación
             - name: APP_VERSION
               value: v1
-            # Limita el heap de Node.js para que entren las réplicas en el worker
+            # Limita el heap de Node.js para que entren azul y verde a la vez en el worker
             - name: NODE_OPTIONS
               value: "--no-node-snapshot --max-old-space-size=192"
           resources:
@@ -95,17 +94,10 @@ spec:
             - name: config
               mountPath: /cfg
               readOnly: true
-            - name: config-bg
-              mountPath: /cfg-bg
-              readOnly: true
             - name: dynamic-plugins
               mountPath: /opt/app-root/src/dynamic-plugins-root
       volumes:
-        # ConfigMap del canary: misma base de datos, catálogo y autenticación
         - name: config
-          configMap:
-            name: developer-hub-config
-        - name: config-bg
           configMap:
             name: developer-hub-bg-config
         # RHDH exige este directorio; aquí no se instalan plugins dinámicos

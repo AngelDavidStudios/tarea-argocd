@@ -1,5 +1,5 @@
-# Sobrescribe solo las URL del app-config del canary (manifests/configmap.yml):
-# Developer Hub combina los --config en orden y el último gana.
+# Configuración de Red Hat Developer Hub (app-config) y catálogo de ejemplo para la demo Blue-Green.
+# Se monta en /cfg dentro del contenedor (ver rollout.yml).
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -7,13 +7,121 @@ metadata:
   labels:
     app: developer-hub-bg
 data:
-  app-config.bg.yaml: |
+  app-config.yaml: |
     app:
+      # APP_VERSION viene del Rollout (v1, v2...): cada Pod muestra la versión que corre
+      title: Developer Hub · ${APP_VERSION}
+      # URL con la que se abre desde la Mac: IP del worker + nodePort del Service active (service.yml)
       baseUrl: http://10.5.0.3:30800
+    organization:
+      name: UDLA · Procesos de Software
     backend:
       baseUrl: http://10.5.0.3:30800
+      listen:
+        port: 7007
       cors:
-        # El navegador puede abrir la app por el active o por el preview
+        # El navegador puede abrir la app por el Service active o por el preview
         origin:
           - http://10.5.0.3:30800
           - http://10.5.0.3:30801
+      # El NodePort sirve HTTP: sin esto el navegador intenta cargar el JS por HTTPS y la página queda en blanco
+      csp:
+        upgrade-insecure-requests: false
+      # PostgreSQL propio de Blue-Green (postgres.yml): azul y verde ven los mismos datos y claves de sesión
+      database:
+        client: pg
+        connection:
+          host: postgres
+          port: 5432
+          user: ${POSTGRES_USER}
+          password: ${POSTGRES_PASSWORD}
+        # Pool pequeño por plugin para no agotar las conexiones de PostgreSQL con azul y verde a la vez
+        knexConfig:
+          pool:
+            min: 0
+            max: 3
+    auth:
+      environment: development
+      providers:
+        guest:
+          dangerouslyAllowOutsideDevelopment: true
+    catalog:
+      rules:
+        - allow: [Component, System, API, Resource, Location, Group, User, Domain]
+      locations:
+        - type: file
+          target: /cfg/catalog.yaml
+  catalog.yaml: |
+    apiVersion: backstage.io/v1alpha1
+    kind: Group
+    metadata:
+      name: equipo-devops
+      title: Equipo DevOps
+    spec:
+      type: team
+      children: []
+    ---
+    apiVersion: backstage.io/v1alpha1
+    kind: System
+    metadata:
+      name: tarea-argocd
+      title: Tarea Argo CD (GitOps)
+      description: Despliegue de Red Hat Developer Hub en Kubernetes gestionado por Argo CD y liberado con Argo Rollouts (Blue-Green).
+    spec:
+      owner: equipo-devops
+    ---
+    apiVersion: backstage.io/v1alpha1
+    kind: Component
+    metadata:
+      name: developer-hub
+      title: Red Hat Developer Hub
+      description: Portal interno de desarrolladores (Backstage) desplegado con un Rollout Blue-Green y dos Services NodePort (active y preview).
+      tags: [backstage, rhdh, kubernetes]
+      links:
+        - url: https://github.com/AngelDavidStudios/tarea-argocd
+          title: Repositorio GitOps
+    spec:
+      type: website
+      lifecycle: production
+      owner: equipo-devops
+      system: tarea-argocd
+      dependsOn: [resource:cluster-talos]
+    ---
+    apiVersion: backstage.io/v1alpha1
+    kind: Component
+    metadata:
+      name: argocd
+      title: Argo CD
+      description: Controlador GitOps que sincroniza el repositorio con el clúster.
+      tags: [gitops, argocd]
+    spec:
+      type: service
+      lifecycle: production
+      owner: equipo-devops
+      system: tarea-argocd
+      dependsOn: [resource:cluster-talos]
+    ---
+    apiVersion: backstage.io/v1alpha1
+    kind: Component
+    metadata:
+      name: argo-rollouts
+      title: Argo Rollouts
+      description: Controlador de despliegue progresivo (Blue-Green con promoción manual).
+      tags: [blue-green, argo-rollouts]
+    spec:
+      type: service
+      lifecycle: production
+      owner: equipo-devops
+      system: tarea-argocd
+      dependsOn: [resource:cluster-talos]
+    ---
+    apiVersion: backstage.io/v1alpha1
+    kind: Resource
+    metadata:
+      name: cluster-talos
+      title: Clúster Talos Linux (QEMU)
+      description: Kubernetes v1.37 con 1 control plane y 1 worker sobre Talos Linux.
+    spec:
+      type: kubernetes-cluster
+      owner: equipo-devops
+      system: tarea-argocd
