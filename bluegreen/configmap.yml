@@ -1,0 +1,19 @@
+# Sobrescribe solo las URL del app-config del canary (manifests/configmap.yml):
+# Developer Hub combina los --config en orden y el último gana.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: developer-hub-bg-config
+  labels:
+    app: developer-hub-bg
+data:
+  app-config.bg.yaml: |
+    app:
+      baseUrl: http://10.5.0.3:30800
+    backend:
+      baseUrl: http://10.5.0.3:30800
+      cors:
+        # El navegador puede abrir la app por el active o por el preview
+        origin:
+          - http://10.5.0.3:30800
+          - http://10.5.0.3:30801

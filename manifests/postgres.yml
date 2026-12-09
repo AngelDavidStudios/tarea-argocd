@@ -43,8 +43,8 @@ spec:
       containers:
         - name: postgres
           image: postgres:17-alpine
-          # Cada réplica de Developer Hub abre un pool por plugin (~18 conexiones): con 5 réplicas hacen falta más de 100
-          args: ["-c", "max_connections=150", "-c", "shared_buffers=64MB"]
+          # Cada réplica de Developer Hub abre un pool por plugin (~18 conexiones): 5 del canary + 4 de Blue-Green superan 150
+          args: ["-c", "max_connections=250", "-c", "shared_buffers=64MB"]
           ports:
             - name: postgres
               containerPort: 5432

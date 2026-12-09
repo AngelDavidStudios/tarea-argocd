@@ -1,23 +1,29 @@
-# tarea-argocd · rama `argo-rollouts` · Despliegue progresivo Canary con Argo Rollouts
+# tarea-argocd · rama `blue-green` · Despliegue progresivo Canary y Blue-Green con Argo Rollouts
 
 Liberación gradual de **Red Hat Developer Hub** en Kubernetes con **Argo Rollouts** (estrategia Canary),
 gestionada por **Argo CD** con este repositorio como fuente de verdad.
 Cada versión nueva recibe primero el 20 % del tráfico y avanza en incrementos de 20 % con pausas para validarla;
 si algo falla, se aborta y el tráfico vuelve entero a la versión estable.
 
-> La rama `main` contiene la tarea anterior (Deployment + HPA con Argo CD). Esta rama la adapta a Argo Rollouts.
+> La rama `main` contiene la tarea anterior (Deployment + HPA con Argo CD) y `argo-rollouts` la entrega con Canary.
+> Esta rama añade la estrategia **Blue-Green** (carpeta `bluegreen/`) junto al Canary.
 
 ## Estructura
 
 ```
-manifests/            ← carpeta que sincroniza Argo CD (rama argo-rollouts)
+manifests/            ← Canary: carpeta que sincroniza la Application developer-hub
   rollout.yml         Rollout Canary (reemplaza al Deployment): 5 réplicas, pasos de 20 %, pausas
   service.yml         NodePort 30700 → targetPort 7007 (reparte el tráfico entre Pods estables y canary)
   configmap.yml       app-config de Developer Hub; el título muestra la versión (APP_VERSION)
   postgres.yml        PostgreSQL compartido por todas las versiones
   postgres-sealedsecret.yml   credenciales de PostgreSQL cifradas con Sealed Secrets
+bluegreen/            ← Blue-Green: carpeta que sincroniza la Application developer-hub-bluegreen
+  rollout.yml         Rollout Blue-Green: 2 réplicas, promoción manual, el azul sigue 2 min tras promover
+  service.yml         Services active (NodePort 30800) y preview (NodePort 30801)
+  configmap.yml       sobrescribe solo las URL del app-config del Canary
 argocd/
-  application.yml     Application de Developer Hub (Automated Sync con prune y selfHeal)
+  application.yml     Application del Canary (Automated Sync con prune y selfHeal)
+  application-bluegreen.yml   Application del Blue-Green (mismo namespace: comparte PostgreSQL)
   argo-rollouts.yml   Application que instala el controlador de Argo Rollouts y su dashboard
   sealed-secrets.yml  Application del controlador de Sealed Secrets
 scripts/
@@ -32,7 +38,7 @@ scripts/
 | Kubernetes | v1.37.1 |
 | GitOps | Argo CD v3.6.4 (`argocd`) |
 | Despliegue progresivo | Argo Rollouts v1.10.2 (`argo-rollouts`), dashboard en `http://10.5.0.3:31000` |
-| Aplicación | Developer Hub en `http://10.5.0.3:30700` |
+| Aplicación | Developer Hub: Canary en `http://10.5.0.3:30700`; Blue-Green en `:30800` (active) y `:30801` (preview) |
 
 ## Estrategia Canary
 
@@ -61,6 +67,40 @@ de cada versión detrás del mismo Service.
 | v2 | `quay.io/rhdh-community/rhdh:1.10.7` | v2 | Canary completo 20 → 100 % con promoción manual |
 | v3 | `quay.io/rhdh-community/rhdh:1.10.8` | v3 | Fallo simulado (usuario de BD inexistente) → abortada y revertida |
 
+## Estrategia Blue-Green
+
+```yaml
+strategy:
+  blueGreen:
+    activeService: developer-hub-bg           # usuarios (NodePort 30800): versión azul
+    previewService: developer-hub-bg-preview  # pruebas (NodePort 30801): versión verde
+    autoPromotionEnabled: false               # promoción manual
+    scaleDownDelaySeconds: 120                # el azul sigue encendido 2 min tras promover
+```
+
+La versión nueva (verde) se levanta **completa** junto a la actual (azul) y solo la ve el Service preview.
+Al promover, Argo Rollouts cambia la etiqueta `rollouts-pod-template-hash` del selector del Service active
+y **todo** el tráfico pasa al verde de golpe. Si el verde no llega a estar listo, no se puede promover:
+los usuarios siguen en el azul.
+
+| | Canary | Blue-Green |
+|---|---|---|
+| Tráfico | Progresivo (20 → 40 → 60 → 80 → 100 %) | Todo o nada, en un solo cambio |
+| Pods durante el cambio | 5 + 1 (`maxSurge`) | El doble: azul y verde completos |
+| Services | 1 | 2 (active y preview) |
+| Validación | Con una parte de los usuarios reales | En preview, sin usuarios reales |
+
+El Blue-Green usa 2 réplicas (4 Pods durante el cambio) para caber en el worker junto al Canary.
+Comparte la base de datos y el `app-config` del Canary: un segundo `--config` cambia solo las URL al puerto 30800.
+
+```bash
+kubectl apply -f argocd/application-bluegreen.yml
+kubectl argo rollouts get rollout developer-hub-bg -n developer-hub --watch
+bash scripts/trafico.sh 50 http://10.5.0.3:30800   # active
+bash scripts/trafico.sh 50 http://10.5.0.3:30801   # preview
+kubectl argo rollouts promote developer-hub-bg -n developer-hub
+```
+
 ## Uso
 
 ```bash
@@ -68,6 +108,7 @@ de cada versión detrás del mismo Service.
 kubectl apply -f argocd/sealed-secrets.yml
 kubectl apply -f argocd/argo-rollouts.yml
 kubectl apply -f argocd/application.yml
+kubectl apply -f argocd/application-bluegreen.yml
 
 # 2. Plugin de kubectl para Argo Rollouts
 brew install argoproj/tap/kubectl-argo-rollouts

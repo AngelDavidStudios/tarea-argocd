@@ -1,0 +1,33 @@
+# Dos Services con el mismo selector. Argo Rollouts les añade la etiqueta rollouts-pod-template-hash
+# para que cada uno apunte a un ReplicaSet distinto: active → azul, preview → verde.
+apiVersion: v1
+kind: Service
+metadata:
+  name: developer-hub-bg
+  labels:
+    app: developer-hub-bg
+spec:
+  type: NodePort
+  selector:
+    app: developer-hub-bg
+  ports:
+    - name: http
+      port: 80
+      targetPort: 7007
+      nodePort: 30800   # usuarios: http://10.5.0.3:30800
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: developer-hub-bg-preview
+  labels:
+    app: developer-hub-bg
+spec:
+  type: NodePort
+  selector:
+    app: developer-hub-bg
+  ports:
+    - name: http
+      port: 80
+      targetPort: 7007
+      nodePort: 30801   # pruebas de la versión verde: http://10.5.0.3:30801

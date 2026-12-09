@@ -1,0 +1,113 @@
+# Rollout Blue-Green: la versión nueva (verde) se levanta completa junto a la actual (azul)
+# y el tráfico pasa de una a otra de golpe, al promover, cambiando el Service active.
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: developer-hub-bg
+  labels:
+    app: developer-hub-bg
+spec:
+  # 2 réplicas: durante el cambio conviven azul y verde (4 Pods) junto al canary en el mismo worker
+  replicas: 2
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app: developer-hub-bg
+  strategy:
+    blueGreen:
+      # Service que usan los usuarios: apunta siempre a la versión azul (estable)
+      activeService: developer-hub-bg
+      # Service de pruebas: apunta a la versión verde mientras espera la promoción
+      previewService: developer-hub-bg-preview
+      # Promoción manual: el verde queda en pausa hasta pulsar Promote
+      autoPromotionEnabled: false
+      # Tras promover, el azul sigue encendido 2 min para poder volver atrás al instante
+      scaleDownDelaySeconds: 120
+  template:
+    metadata:
+      labels:
+        app: developer-hub-bg
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # Espera a que PostgreSQL acepte conexiones antes de arrancar Developer Hub
+        - name: esperar-postgres
+          image: busybox:1.37
+          command: ["sh", "-c", "until nc -z -w 2 postgres 5432; do echo esperando postgres; sleep 2; done"]
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 50m, memory: 32Mi}
+          securityContext:
+            runAsUser: 1001
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      containers:
+        - name: developer-hub
+          # v1: build comunitario de Red Hat Developer Hub 1.10.6, multi-arch (amd64 + arm64)
+          image: quay.io/rhdh-community/rhdh:1.10.6
+          # app-config del canary (manifests/configmap.yml) + las URL propias de Blue-Green (configmap.yml)
+          args: ["--config", "/cfg/app-config.yaml", "--config", "/cfg-bg/app-config.bg.yaml"]
+          ports:
+            - name: http
+              containerPort: 7007
+          envFrom:
+            # Mismas credenciales de PostgreSQL que el canary (Secret descifrado por Sealed Secrets)
+            - secretRef:
+                name: credenciales-postgres
+          env:
+            # Versión que muestra el título de la aplicación
+            - name: APP_VERSION
+              value: v1
+            # Limita el heap de Node.js para que entren las réplicas en el worker
+            - name: NODE_OPTIONS
+              value: "--no-node-snapshot --max-old-space-size=192"
+          resources:
+            requests:
+              cpu: 200m
+              memory: 320Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          readinessProbe:
+            httpGet:
+              path: /.backstage/health/v1/readiness
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /.backstage/health/v1/liveness
+              port: http
+            initialDelaySeconds: 60
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /cfg
+              readOnly: true
+            - name: config-bg
+              mountPath: /cfg-bg
+              readOnly: true
+            - name: dynamic-plugins
+              mountPath: /opt/app-root/src/dynamic-plugins-root
+      volumes:
+        # ConfigMap del canary: misma base de datos, catálogo y autenticación
+        - name: config
+          configMap:
+            name: developer-hub-config
+        - name: config-bg
+          configMap:
+            name: developer-hub-bg-config
+        # RHDH exige este directorio; aquí no se instalan plugins dinámicos
+        - name: dynamic-plugins
+          emptyDir: {}

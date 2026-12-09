@@ -1,0 +1,23 @@
+# Application de Argo CD para la demo Blue-Green. Se aplica una sola vez:
+#   kubectl apply -f argocd/application-bluegreen.yml
+# Sincroniza la carpeta bluegreen/ en el mismo namespace que el canary (comparte PostgreSQL y credenciales).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: developer-hub-bluegreen
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/AngelDavidStudios/tarea-argocd.git
+    targetRevision: blue-green   # rama de la demo Blue-Green
+    path: bluegreen
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: developer-hub
+  syncPolicy:
+    automated:
+      prune: true      # borra del clúster lo que se quite del repo
+      selfHeal: true   # revierte cambios hechos a mano en el clúster
+    syncOptions:
+      - CreateNamespace=true
