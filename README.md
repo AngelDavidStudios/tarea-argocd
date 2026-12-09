@@ -23,6 +23,7 @@ argocd/
   sealed-secrets.yml  Application del controlador de Sealed Secrets
 scripts/
   trafico.sh          mide qué versión responde en el Service active o en el preview
+  trafico-vivo.sh     lo mismo en vivo (active y preview a la vez) hasta Ctrl+C
 ```
 
 ## Entorno
@@ -83,6 +84,7 @@ kubectl argo rollouts get rollout developer-hub-bg -n developer-hub-bg --watch
 #    El verde arranca completo y el Rollout queda en pausa.
 bash scripts/trafico.sh 50 http://10.5.0.3:30800   # active: versión azul
 bash scripts/trafico.sh 50 http://10.5.0.3:30801   # preview: versión verde
+bash scripts/trafico-vivo.sh                       # en vivo: active y preview a la vez (Ctrl+C para salir)
 
 # 4. Promover (o botón Promote del dashboard)
 kubectl argo rollouts promote developer-hub-bg -n developer-hub-bg
