@@ -55,8 +55,8 @@ spec:
               drop: ["ALL"]
       containers:
         - name: developer-hub
-          # v2: build comunitario de Red Hat Developer Hub 1.10.7, multi-arch (amd64 + arm64)
-          image: quay.io/rhdh-community/rhdh:1.10.7
+          # v1: build comunitario de Red Hat Developer Hub 1.10.6, multi-arch (amd64 + arm64)
+          image: quay.io/rhdh-community/rhdh:1.10.6
           args: ["--config", "/cfg/app-config.yaml"]
           ports:
             - name: http
@@ -68,7 +68,7 @@ spec:
           env:
             # Versión que muestra el título de la aplicación (configmap.yml)
             - name: APP_VERSION
-              value: v2
+              value: v1
             # Limita el heap de Node.js para que entren las réplicas del canary en el worker
             - name: NODE_OPTIONS
               value: "--no-node-snapshot --max-old-space-size=192"

@@ -1,6 +1,6 @@
 # Application de Argo CD. Se aplica una sola vez:
 #   kubectl apply -f argocd/application.yml
-# Desde ahí Argo CD sincroniza solo la carpeta manifests/ de la rama argo-rollouts.
+# Desde ahí Argo CD sincroniza solo la carpeta manifests/ de la rama blue-green.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -10,7 +10,7 @@ spec:
   project: default
   source:
     repoURL: https://github.com/AngelDavidStudios/tarea-argocd.git
-    targetRevision: argo-rollouts   # rama de la tarea de despliegue progresivo
+    targetRevision: blue-green   # rama con Canary y Blue-Green
     path: manifests
   destination:
     server: https://kubernetes.default.svc
